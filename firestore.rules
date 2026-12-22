@@ -1,0 +1,494 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerUid(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isDocOwner() {
+      return isVerifiedUser() && existing().ownerId == request.auth.uid;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function propertyExistsOrBatchCreated(propId) {
+      return isValidId(propId) && (
+        exists(/databases/$(database)/documents/properties/$(propId)) ||
+        existsAfter(/databases/$(database)/documents/properties/$(propId))
+      );
+    }
+
+    function visitorExistsOrBatchCreated(visId) {
+      return isValidId(visId) && (
+        exists(/databases/$(database)/documents/visitors/$(visId)) ||
+        existsAfter(/databases/$(database)/documents/visitors/$(visId))
+      );
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Synced with firebase-blueprint.json)
+    // =========================================================================
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'activeRole', 'language', 'theme',
+          'communityName', 'workspaceSeeded', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'activeRole', 'language', 'theme',
+          'communityName', 'workspaceSeeded', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && isValidString(data.displayName, 1, 120)
+        && isValidString(data.email, 0, 180)
+        && data.activeRole in ['member', 'agent', 'guard']
+        && data.language in ['en', 'ur']
+        && data.theme in ['light', 'dark']
+        && isValidString(data.communityName, 1, 120)
+        && data.workspaceSeeded is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProperty(data) {
+      return data.keys().hasAll([
+          'ownerId', 'propertyCode', 'type', 'title', 'sector', 'block', 'street',
+          'areaSize', 'ownerName', 'residentPhone', 'occupancyStatus', 'monthlyDues',
+          'outstandingDues', 'dueStatus', 'lastPaymentAmount', 'lastPaymentDate',
+          'isMemberOwned', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'propertyCode', 'type', 'title', 'sector', 'block', 'street',
+          'areaSize', 'ownerName', 'residentPhone', 'occupancyStatus', 'monthlyDues',
+          'outstandingDues', 'dueStatus', 'lastPaymentAmount', 'lastPaymentDate',
+          'isMemberOwned', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidString(data.propertyCode, 2, 32)
+        && data.propertyCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.type in ['residential', 'commercial']
+        && isValidString(data.title, 2, 120)
+        && isValidString(data.sector, 1, 60)
+        && isValidString(data.block, 1, 60)
+        && isValidString(data.street, 1, 80)
+        && isValidString(data.areaSize, 1, 40)
+        && isValidString(data.ownerName, 2, 120)
+        && isValidString(data.residentPhone, 5, 30)
+        && data.occupancyStatus in ['owner_occupied', 'leased', 'vacant']
+        && data.monthlyDues is number && data.monthlyDues >= 0
+        && data.outstandingDues is number && data.outstandingDues >= 0
+        && data.dueStatus in ['paid', 'unpaid', 'overdue', 'partial']
+        && data.lastPaymentAmount is number && data.lastPaymentAmount >= 0
+        && isValidString(data.lastPaymentDate, 0, 40)
+        && data.isMemberOwned is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+          'ownerId', 'propertyId', 'propertyCode', 'residentName', 'receiptNo',
+          'amount', 'method', 'referenceNo', 'status', 'collectedByRole',
+          'collectorName', 'chargeLabel', 'reconciled', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'propertyId', 'propertyCode', 'residentName', 'receiptNo',
+          'amount', 'method', 'referenceNo', 'status', 'collectedByRole',
+          'collectorName', 'chargeLabel', 'reconciled', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidId(data.propertyId)
+        && isValidString(data.propertyCode, 2, 32)
+        && isValidString(data.residentName, 2, 120)
+        && isValidString(data.receiptNo, 4, 40)
+        && data.receiptNo.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.amount is number && data.amount > 0 && data.amount <= 100000000
+        && data.method in ['cash', 'bank_transfer', 'raast', 'card', 'cheque']
+        && isValidString(data.referenceNo, 0, 64)
+        && data.status in ['paid', 'partial', 'pending_sync']
+        && data.collectedByRole in ['member', 'agent']
+        && isValidString(data.collectorName, 2, 120)
+        && isValidString(data.chargeLabel, 2, 160)
+        && data.reconciled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidComplaint(data) {
+      return data.keys().hasAll([
+          'ownerId', 'propertyId', 'propertyCode', 'referenceNo', 'category',
+          'title', 'description', 'priority', 'status', 'staffResponse',
+          'attachmentName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'propertyId', 'propertyCode', 'referenceNo', 'category',
+          'title', 'description', 'priority', 'status', 'staffResponse',
+          'attachmentName', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidId(data.propertyId)
+        && isValidString(data.propertyCode, 2, 32)
+        && isValidString(data.referenceNo, 4, 40)
+        && data.referenceNo.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.category in ['water', 'electricity', 'security', 'sanitation', 'maintenance', 'billing']
+        && isValidString(data.title, 3, 140)
+        && isValidString(data.description, 5, 1000)
+        && data.priority in ['low', 'medium', 'high']
+        && data.status in ['submitted', 'assigned', 'in_progress', 'resolved', 'reopened']
+        && isValidString(data.staffResponse, 0, 600)
+        && isValidString(data.attachmentName, 0, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVisitor(data) {
+      return data.keys().hasAll([
+          'ownerId', 'propertyId', 'propertyCode', 'hostName', 'passCode',
+          'visitorName', 'visitorPhone', 'purpose', 'vehicleNo', 'expectedArrival',
+          'validUntil', 'status', 'entryType', 'gateName', 'checkedInAt',
+          'checkedOutAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'propertyId', 'propertyCode', 'hostName', 'passCode',
+          'visitorName', 'visitorPhone', 'purpose', 'vehicleNo', 'expectedArrival',
+          'validUntil', 'status', 'entryType', 'gateName', 'checkedInAt',
+          'checkedOutAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidId(data.propertyId)
+        && isValidString(data.propertyCode, 2, 32)
+        && isValidString(data.hostName, 2, 120)
+        && isValidString(data.passCode, 4, 32)
+        && data.passCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidString(data.visitorName, 2, 120)
+        && isValidString(data.visitorPhone, 5, 30)
+        && isValidString(data.purpose, 2, 120)
+        && isValidString(data.vehicleNo, 0, 30)
+        && isValidString(data.expectedArrival, 0, 60)
+        && isValidString(data.validUntil, 0, 60)
+        && data.status in ['expected', 'pending_approval', 'inside', 'checked_out', 'rejected', 'expired']
+        && data.entryType in ['invited', 'walk_in']
+        && isValidString(data.gateName, 0, 80)
+        && isValidString(data.checkedInAt, 0, 60)
+        && isValidString(data.checkedOutAt, 0, 60)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll([
+          'ownerId', 'kind', 'title', 'summary', 'eventDate', 'location',
+          'rsvpStatus', 'attendeeCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'kind', 'title', 'summary', 'eventDate', 'location',
+          'rsvpStatus', 'attendeeCount', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.kind in ['event', 'announcement', 'circular', 'emergency']
+        && isValidString(data.title, 3, 160)
+        && isValidString(data.summary, 5, 400)
+        && isValidString(data.eventDate, 0, 60)
+        && isValidString(data.location, 0, 120)
+        && data.rsvpStatus in ['none', 'going', 'interested']
+        && data.attendeeCount is number && data.attendeeCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'ownerId', 'category', 'title', 'message', 'channel',
+          'whatsappStatus', 'read', 'deepLinkTarget', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'category', 'title', 'message', 'channel',
+          'whatsappStatus', 'read', 'deepLinkTarget', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.category in ['billing', 'security', 'complaints', 'community']
+        && isValidString(data.title, 2, 140)
+        && isValidString(data.message, 3, 400)
+        && data.channel in ['push', 'in_app', 'whatsapp']
+        && data.whatsappStatus in ['delivered', 'read', 'queued', 'none']
+        && data.read is bool
+        && isValidString(data.deepLinkTarget, 0, 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGateLog(data) {
+      return data.keys().hasAll([
+          'ownerId', 'visitorId', 'visitorName', 'propertyCode', 'action',
+          'gateName', 'guardName', 'notes', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'visitorId', 'visitorName', 'propertyCode', 'action',
+          'gateName', 'guardName', 'notes', 'createdAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidId(data.visitorId)
+        && isValidString(data.visitorName, 2, 120)
+        && isValidString(data.propertyCode, 2, 32)
+        && data.action in ['checked_in', 'checked_out', 'rejected', 'approval_requested']
+        && isValidString(data.gateName, 2, 80)
+        && isValidString(data.guardName, 2, 120)
+        && isValidString(data.notes, 0, 300)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReconciliation(data) {
+      return data.keys().hasAll([
+          'ownerId', 'agentName', 'sector', 'totalAmount', 'cashAmount',
+          'digitalAmount', 'transactionCount', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'agentName', 'sector', 'totalAmount', 'cashAmount',
+          'digitalAmount', 'transactionCount', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidString(data.agentName, 2, 120)
+        && isValidString(data.sector, 2, 80)
+        && data.totalAmount is number && data.totalAmount > 0
+        && data.cashAmount is number && data.cashAmount >= 0
+        && data.digitalAmount is number && data.digitalAmount >= 0
+        && data.transactionCount is number && data.transactionCount > 0
+        && data.status in ['pending', 'submitted']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules (All 9 Collections Secured)
+    // =========================================================================
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwnerUid(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['activeRole', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['language', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'updatedAt']) ||
+          (existing().workspaceSeeded == false && incoming().workspaceSeeded == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['workspaceSeeded', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /properties/{propertyId} {
+      allow get: if isValidId(propertyId) && isDocOwner();
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(propertyId)
+        && isVerifiedUser()
+        && isValidProperty(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(propertyId)
+        && isDocOwner()
+        && isValidProperty(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'outstandingDues', 'dueStatus', 'lastPaymentAmount', 'lastPaymentDate', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isDocOwner();
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(paymentId)
+        && isVerifiedUser()
+        && isValidPayment(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && propertyExistsOrBatchCreated(incoming().propertyId);
+      allow update: if isValidId(paymentId)
+        && isDocOwner()
+        && isValidPayment(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().propertyId == existing().propertyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().reconciled == false && incoming().reconciled == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['reconciled', 'updatedAt'])) ||
+          (existing().status == 'pending_sync' && incoming().status == 'paid'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /complaints/{complaintId} {
+      allow get: if isValidId(complaintId) && isDocOwner();
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(complaintId)
+        && isVerifiedUser()
+        && isValidComplaint(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && propertyExistsOrBatchCreated(incoming().propertyId);
+      allow update: if isValidId(complaintId)
+        && isDocOwner()
+        && isValidComplaint(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().propertyId == existing().propertyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().status == 'resolved' && incoming().status == 'reopened') ||
+          (existing().status in ['submitted', 'assigned', 'in_progress', 'reopened']
+            && incoming().status in ['assigned', 'in_progress', 'resolved'])
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'staffResponse', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /visitors/{visitorId} {
+      allow get: if isValidId(visitorId) && isDocOwner();
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(visitorId)
+        && isVerifiedUser()
+        && isValidVisitor(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && propertyExistsOrBatchCreated(incoming().propertyId);
+      allow update: if isValidId(visitorId)
+        && isDocOwner()
+        && isValidVisitor(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().propertyId == existing().propertyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        // State transition enforcement + terminal state locking
+        && (
+          (existing().status == 'pending_approval' && incoming().status in ['expected', 'rejected']) ||
+          (existing().status == 'expected' && incoming().status in ['inside', 'rejected', 'expired']) ||
+          (existing().status == 'inside' && incoming().status == 'checked_out')
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'checkedInAt', 'checkedOutAt', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && isDocOwner();
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(eventId)
+        && isVerifiedUser()
+        && isValidEvent(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(eventId)
+        && isDocOwner()
+        && isValidEvent(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['rsvpStatus', 'attendeeCount', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isDocOwner();
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(notificationId)
+        && isVerifiedUser()
+        && isValidNotification(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(notificationId)
+        && isDocOwner()
+        && isValidNotification(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /gateLogs/{logId} {
+      allow get: if isValidId(logId) && isDocOwner();
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(logId)
+        && isVerifiedUser()
+        && isValidGateLog(incoming())
+        && incoming().createdAt == request.time
+        && visitorExistsOrBatchCreated(incoming().visitorId);
+      // Immutable security audit log
+      allow update, delete: if false;
+    }
+
+    match /reconciliations/{reconciliationId} {
+      allow get: if isValidId(reconciliationId) && isDocOwner();
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(reconciliationId)
+        && isVerifiedUser()
+        && isValidReconciliation(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      // Terminal lock once submitted
+      allow update: if isValidId(reconciliationId)
+        && isDocOwner()
+        && isValidReconciliation(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status != 'submitted'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}

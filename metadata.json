@@ -1,0 +1,6 @@
+{
+  "name": "CommunityOS",
+  "description": "Role-based Community ERP mobile and web platform for residents, field collection agents, and security guards.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
